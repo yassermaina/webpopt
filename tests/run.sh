@@ -429,8 +429,12 @@ mkdir other && cp alpha.png other/photo.png; run --set 100 -o out other/photo.pn
 check "--set refuses a second source with the same name" eval 'test "$rc" -eq 1 && warned "already belongs to"'
 run --set 100 -o grow photo.jpg; echo mine >grow/photo-240w.webp; run --set 120 -o grow photo.jpg
 check "--set never overwrites a foreign file when a set grows" eval 'test "$rc" -eq 1 && test "$(cat grow/photo-240w.webp)" = mine'
-cp alpha.png photo-100w.png; stamp=$(stat -c %Y%i grow/photo-100w.webp); run -f -o grow photo-100w.png
-check "a plain conversion never takes a file of a set" eval 'test -f grow/photo-100w-1.webp && test "$stamp" = "$(stat -c %Y%i grow/photo-100w.webp)"'
+cp alpha.png photo-100w.png; before=$(sums grow/photo-100w.webp); run -f -o grow photo-100w.png
+check "a plain conversion never takes a file of a set" eval 'test -f grow/photo-100w-1.webp && test "$before" = "$(sums grow/photo-100w.webp)"'
+cp photo.jpg 'R&D.jpg'; mkdir amp; echo mine >'amp/R&D-100w.webp'; run --set 100 -o amp 'R&D.jpg'
+check "--set checks names with an ampersand" eval 'test "$rc" -eq 1 && test "$(cat "amp/R&D-100w.webp")" = mine'
+cp alpha.png odd-rotated.png; run --set 100 -o free odd-rotated.jpg odd-rotated.png
+check "a skipped source does not block its name" eval 'test "$rc" -eq 0 && test -f free/odd-rotated.manifest.json'
 rm grow/.webpopt-names; run --set 100 -o grow photo.jpg
 check "--set without its records overwrites nothing" eval 'test "$rc" -eq 1 && warned "was not made by"'
 run --set 1440 --bleed -o wide photo.jpg

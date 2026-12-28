@@ -46,7 +46,7 @@ webpopt [options] <file|directory>...
 
 | Option | Meaning |
 | --- | --- |
-| `-q, --quality N` | Quality 0-100 (default 80) |
+| `-q, --quality N` | Quality 0-100 (default 80; a logo set 85) |
 | `-e, --effort N` | Compression effort 0-6 (default 6: smallest, slowest) |
 | `-w, --max-width N` | Shrink to fit this width |
 | `-H, --max-height N` | Shrink to fit this height |
@@ -158,7 +158,7 @@ gets the plain name (directories are processed in sorted order). An existing
 source (so it is not rewritten at that point); otherwise it is treated as
 someone else's file and left alone.
 
-A set is recorded by its manifest (`set:` before the source). Two sources with the
+Every file of a set is recorded (`set:` before the source). Two sources with the
 same name cannot share a set in one directory: the second one fails.
 
 The full behavior is specified in [CONTRACT.md](CONTRACT.md).
@@ -294,7 +294,8 @@ sudo pacman -Rns libwebp-utils                         # Arch/CachyOS
 - EXIF orientation stored inside a PNG is ignored.
 - Output names depend on `.webpopt-names`. If that file is deleted, outputs
   older than their source are no longer recognized and get a new suffixed name
-  on the next run (nothing is overwritten).
+  on the next run (nothing is overwritten). A set then fails with "was not made
+  by webpopt --set": delete the files of that set and run the command again.
 - Renaming or moving a source leaves its old `.webp` and record behind.
 - File names containing a tab or newline are rejected.
 - A source whose WebP was discarded as not smaller is re-encoded and discarded

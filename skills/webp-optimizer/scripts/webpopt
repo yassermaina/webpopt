@@ -600,6 +600,16 @@ set_width_list() {
   done | sort -nu
 }
 
+# claim_set DIR - the names in the caller's "record" belong to its set from now on.
+claim_set() {
+  local f
+  for f in "${!record[@]}"; do
+    name_of[$1//${record[$f]}]=$f
+    owner_of[$1//$f]=${record[$f]}
+    ((dry_run)) || save_name "$1" "${record[$f]}"
+  done
+}
+
 # process_set SRC DEST_DIR - build every size of one image and its manifest.
 process_set() {
   local src=$1 dest_dir=$2 mime w h orient jt_op work stem manifest key size q q_min x f tmp tmp2 dim
@@ -638,8 +648,7 @@ process_set() {
   # Every file of the set has its own record. "//" never occurs in a recorded path, so these keys are never a plain source.
   local -A record=(["$manifest"]="set://$key")
   for x in "${widths[@]}"; do record["$stem-${x}w.webp"]="set:$x//$key"; done
-  for f in "$manifest" "${widths[@]/#/$stem-}"; do
-    [[ $f == "$manifest" ]] || f+=w.webp
+  for f in "${!record[@]}"; do
     x=${owner_of[$dest_dir//$f]:-}
     if [[ -n $x && $x != "${record[$f]}" ]]; then
       fail "$src" "$dest_dir/$f already belongs to ${x#set:*//}; rename one of the two"; return
@@ -661,15 +670,12 @@ process_set() {
     ((big)) || { skip "$src" "up to date: $dest_dir/$manifest"; return; }
     big=0
   fi
-  for f in "${!record[@]}"; do          # taken for the rest of this run, also by a dry run
-    name_of[$dest_dir//${record[$f]}]=$f
-    owner_of[$dest_dir//$f]=${record[$f]}
-  done
   if ((dry_run)); then
     if [[ -n $jt_op ]]; then
       apply_orientation "$src" /dev/null "$jt_op"
       (($? == 2)) && { skip "$src" "$(lossy_rotation_reason "$orient")"; return; }
     fi
+    claim_set "$dest_dir"
     n_converted=$((n_converted + 1))
     say "would    $src -> $dest_dir/$manifest (widths ${widths[*]})"
     return
@@ -726,7 +732,7 @@ process_set() {
     printf '  "settings": %s,\n  "files": [%s\n  ]\n}\n' "$(json_str "$settings")" "$files"
   } >"$tmp"
   chmod 644 -- "$tmp" "${made[@]}" 2>/dev/null
-  for f in "${record[@]}"; do save_name "$dest_dir" "$f"; done
+  claim_set "$dest_dir"
   for f in "${!made[@]}"; do
     mv -f -- "${made[f]}" "$dest_dir/${names[f]}" || { fail "$src" "cannot write $dest_dir/${names[f]}"; return; }
   done
