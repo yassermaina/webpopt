@@ -1,0 +1,2 @@
+# Functions are called through variables (convert=process_set); the config reader names its own file in messages.
+disable=SC2329,SC2094

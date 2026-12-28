@@ -395,6 +395,7 @@ check "--set manifest: srcset, sizes, width and height of the biggest file" \
   eval 'grep -qF "\"srcset\": \"photo-100w.webp 100w, photo-200w.webp 200w\"" $m && grep -qF "\"sizes\": \"(max-width: 100px) 100vw, 100px\"" $m && grep -qF "\"width\": 200," $m && grep -qF "\"height\": 150," $m'
 if command -v python3 >/dev/null 2>&1; then check "--set manifest is valid JSON" python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$m"; fi
 check "--set leaves sources and no temp files" eval 'test "$before" = "$(sums ./*.png ./*.jpg)" && no_temp'
+# shellcheck disable=SC2034  # read inside the eval below
 stamp=$(stat -c %Y%i "$m")
 run --set 100 -o out photo.jpg
 check "--set again is up to date" eval 'said "^skip .*up to date" && test "$stamp" = "$(stat -c %Y%i "$m")"'

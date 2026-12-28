@@ -387,7 +387,7 @@ probe_type() {
     *) skip "$src" "not a JPEG or PNG"; return 1 ;;
   esac
 
-  if [[ $mime == image/png ]] && head -c 4096 -- "$src" | grep -aq 'acTL'; then
+  if [[ $mime == image/png ]] && grep -aq 'acTL' < <(head -c 4096 -- "$src"); then
     skip "$src" "animated PNG is not supported"
     return 1
   fi
