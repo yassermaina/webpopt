@@ -46,8 +46,8 @@ network access, telemetry, parallel job scheduling.
 8. **Exit status**: 0 ok (skips included), 1 at least one file failed,
    2 usage/config error, 3 missing dependency.
 9. **Output lines** start with `ok`, `skip`, `would` or `FAILED`, followed by
-   a one-line summary. Informational lines start with `config`, `wrote` or
-   `note`. Errors go to stderr.
+   a one-line summary. Informational lines start with `config`, `wrote`,
+   `note` or `small` (a set whose source is too small for sharp screens). Errors go to stderr.
 
 10. **Responsive set** (`--set W` or `--set WxH`): writes `<stem>-<width>w.webp`
    per width and `<stem>.manifest.json`. Widths are the ladder up to the largest
@@ -80,10 +80,9 @@ network access, telemetry, parallel job scheduling.
    is never overwritten, with or without `--force`.
 7. The record is plain text, appended to, never executed. File names
    containing a tab or newline cannot be recorded and are rejected.
-8. A set is recorded once, as `<stem>.manifest.json<TAB>set:<source>`; the
-   record covers its files. An unrecorded manifest that names the same source
-   file is adopted. A name taken by another source, or a set file that exists
-   without a manifest, fails the image; nothing is overwritten.
+8. Every file of a set is recorded: the manifest as `set://<source>`, a width
+   as `set:<width>//<source>`. A name recorded for something else, or a file
+   that exists without a record, fails the image before anything is written.
 
 ## 4. Safety rules
 
@@ -100,8 +99,8 @@ network access, telemetry, parallel job scheduling.
 6. All paths are quoted and passed after `--` or with a `./` prefix; file
    names with spaces or leading dashes must work.
 7. No network access, no `sudo`, no `eval`, no writes outside the destination
-   directory and `$TMPDIR`. Only `install.sh` may call `sudo dnf`, and only for
-   missing packages.
+   directory and `$TMPDIR`. Only `install.sh` may call `sudo dnf` or `sudo pacman`, and
+   only for missing packages.
 8. The Skill never deletes originals, never bulk-converts beyond the task, and
    never installs system packages on its own. After any skip other than
    "up to date" it keeps using the original image and does not try to obtain

@@ -37,7 +37,7 @@ set_widths=480,768,1024,1920
 set_max_bytes=1048576
 set_warn_bytes=256000
 set_opts_used=""
-quality_from_cli=0
+quality_set=0                 # 1 = given by the config file or the command line
 config_output_dir=""
 theme_warned=0
 
@@ -59,7 +59,7 @@ $PROG $VERSION - convert JPEG/PNG images to optimized WebP (uses cwebp)
 Usage: $PROG [options] <file|directory>...
 
 Options:
-  -q, --quality N       Quality 0-100 (default 80)
+  -q, --quality N       Quality 0-100 (default 80; a logo set 85)
   -e, --effort N        Compression effort 0-6 (default 6 = smallest, slowest)
   -w, --max-width N     Shrink to fit this width (never upscales)
   -H, --max-height N    Shrink to fit this height (never upscales)
@@ -142,7 +142,7 @@ set_opt() {
       is_int "$v" || die 2 "$origin: '$k' must be a non-negative integer, got '$v'"
       v=$((10#$v))
       case $k in
-        quality)     ((v <= 100)) || die 2 "$origin: quality must be 0-100" ;;
+        quality)     ((v <= 100)) || die 2 "$origin: quality must be 0-100"; quality_set=1 ;;
         effort)      ((v <= 6))   || die 2 "$origin: effort must be 0-6" ;;
         min_savings) ((v <= 99))  || die 2 "$origin: min_savings must be 0-99" ;;
       esac
@@ -587,16 +587,14 @@ url_name() { # percent-encode what would break a "srcset" (spaces, commas, ...)
 
 # set_width_list SLOT SOURCE_WIDTH - the widths of one set, one per line, ascending.
 set_width_list() {
-  local slot=$1 sw=$2 cap x floor=240
+  local slot=$1 sw=$2 cap x
   cap=$((slot * set_factor))
   local -a ladder want
   IFS=, read -r -a ladder <<<"$set_widths"
-  ((slot < floor)) && floor=$slot
   want=("$slot" "$cap")
   for x in "${ladder[@]}"; do ((x <= cap)) && want+=("$x"); done
   ((set_bleed)) && want+=(1920 3840)
   for x in "${want[@]}"; do
-    ((x >= floor)) || continue
     ((x > sw)) && x=$sw
     printf '%d\n' "$x"
   done | sort -nu
@@ -622,6 +620,10 @@ process_set() {
     ((box_h > drawn)) && drawn=$box_h
     sizes="(max-width: ${slot}px) max(100vw, ${box_h}px), ${drawn}px"
   fi
+  if ((set_bleed)); then
+    sizes=100vw
+    ((box_h)) && sizes="max(100vw, ${box_h}px)"
+  fi
   [[ -n $set_sizes ]] && sizes=$set_sizes
   mapfile -t widths < <(set_width_list "$drawn" "$w")
   ((w < drawn * set_factor)) &&
@@ -632,23 +634,23 @@ process_set() {
   manifest="$stem.manifest.json"
   load_names "$dest_dir"
   key=$(realpath -m -s --relative-to="$dest_dir" -- "$src" 2>/dev/null) || key=$src
-  key="set:$key"                        # its own record: the same source may also have a plain .webp
   [[ $key == *[$'\001'-$'\037']* ]] && { fail "$src" "file names containing control characters are not supported"; return; }
-  if [[ -n ${owner_of[$dest_dir//$manifest]:-} ]]; then
-    [[ ${owner_of[$dest_dir//$manifest]} == "$key" ]] || {
-      fail "$src" "$dest_dir/$manifest already belongs to ${owner_of[$dest_dir//$manifest]#set:}; rename one of the two"; return; }
-  elif [[ -e $dest_dir/$manifest ]]; then # a set made before the record existed is adopted when it names this source
-    grep -qF "\"source\": $(json_str "${src##*/}")" "$dest_dir/$manifest" || {
-      fail "$src" "$dest_dir/$manifest exists and was not made from this file"; return; }
-  else
-    for x in "${widths[@]}"; do
-      [[ -e $dest_dir/$stem-${x}w.webp ]] && { fail "$src" "$dest_dir/$stem-${x}w.webp exists and was not made by $PROG --set"; return; }
-    done
-  fi
+  # Every file of the set has its own record. "//" never occurs in a recorded path, so these keys are never a plain source.
+  local -A record=(["$manifest"]="set://$key")
+  for x in "${widths[@]}"; do record["$stem-${x}w.webp"]="set:$x//$key"; done
+  for f in "$manifest" "${widths[@]/#/$stem-}"; do
+    [[ $f == "$manifest" ]] || f+=w.webp
+    x=${owner_of[$dest_dir//$f]:-}
+    if [[ -n $x && $x != "${record[$f]}" ]]; then
+      fail "$src" "$dest_dir/$f already belongs to ${x#set:*//}; rename one of the two"; return
+    elif [[ -z $x && ( -e $dest_dir/$f || -L $dest_dir/$f ) ]]; then
+      fail "$src" "$dest_dir/$f exists and was not made by $PROG --set"; return
+    fi
+  done
 
   q=$quality; q_min=60
   if [[ $set_kind == logo ]]; then
-    ((quality_from_cli)) || q=85
+    ((quality_set)) || q=85
     q_min=70; extra=(-alpha_q 100 -exact)
   fi
   ((q < q_min)) && q_min=$q
@@ -659,7 +661,15 @@ process_set() {
     ((big)) || { skip "$src" "up to date: $dest_dir/$manifest"; return; }
     big=0
   fi
+  for f in "${!record[@]}"; do          # taken for the rest of this run, also by a dry run
+    name_of[$dest_dir//${record[$f]}]=$f
+    owner_of[$dest_dir//$f]=${record[$f]}
+  done
   if ((dry_run)); then
+    if [[ -n $jt_op ]]; then
+      apply_orientation "$src" /dev/null "$jt_op"
+      (($? == 2)) && { skip "$src" "$(lossy_rotation_reason "$orient")"; return; }
+    fi
     n_converted=$((n_converted + 1))
     say "would    $src -> $dest_dir/$manifest (widths ${widths[*]})"
     return
@@ -716,13 +726,11 @@ process_set() {
     printf '  "settings": %s,\n  "files": [%s\n  ]\n}\n' "$(json_str "$settings")" "$files"
   } >"$tmp"
   chmod 644 -- "$tmp" "${made[@]}" 2>/dev/null
+  for f in "${record[@]}"; do save_name "$dest_dir" "$f"; done
   for f in "${!made[@]}"; do
     mv -f -- "${made[f]}" "$dest_dir/${names[f]}" || { fail "$src" "cannot write $dest_dir/${names[f]}"; return; }
   done
   mv -f -- "$tmp" "$dest_dir/$manifest" || { fail "$src" "cannot write $dest_dir/$manifest"; return; }
-  name_of[$dest_dir//$key]=$manifest
-  owner_of[$dest_dir//$manifest]=$key
-  save_name "$dest_dir" "$key"
   n_converted=$((n_converted + 1))
   say "ok       $src -> $dest_dir/$manifest  ($line)"
 }
@@ -761,6 +769,7 @@ write_init_config() {
       die 2 "--init: -o must be a relative path of letters, digits, . _ - /"
     out_line="output_dir = ${output_dir%/}"
   fi
+  if ((dry_run)); then say "would    write $PWD/$CONFIG_NAME"; return; fi
   {
     printf '# webpopt preferences for this site (plain "key = value"; never executed).\n'
     printf '# max_width: WordPress builds its sub-sizes from the uploaded original, so\n'
@@ -784,7 +793,7 @@ need_arg() { (($2 >= 2)) || die 2 "option $1 needs a value"; }
 
 while (($# > 0)); do
   case $1 in
-    --set)            need_arg "$1" $#; set_slot=$2; shift ;;
+    --set)            need_arg "$1" $#; [[ -n $2 ]] || die 2 "--set needs a width"; set_slot=$2; shift ;;
     --kind|--sizes|--url-prefix|--widths|--max-bytes|--warn-bytes)
                       need_arg "$1" $#; set_opts_used=$1
                       case $1 in
@@ -797,7 +806,7 @@ while (($# > 0)); do
                       esac
                       shift ;;
     --bleed)          set_bleed=1; set_opts_used=$1 ;;
-    -q|--quality)     need_arg "$1" $#; quality_from_cli=1; cli_opts+=(quality "$2"); shift ;;
+    -q|--quality)     need_arg "$1" $#; cli_opts+=(quality "$2"); shift ;;
     -e|--effort)      need_arg "$1" $#; cli_opts+=(effort "$2"); shift ;;
     -w|--max-width)   need_arg "$1" $#; cli_opts+=(max_width "$2"); shift ;;
     -H|--max-height)  need_arg "$1" $#; cli_opts+=(max_height "$2"); shift ;;

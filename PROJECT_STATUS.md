@@ -6,7 +6,7 @@
 
 - **0.3.0** — responsive sets (`--set`): several widths per image, manifest with
   `srcset`, `sizes`, width and height, sizes for cropped photos, byte limits,
-  logo mode; NativePress' `np-images` runs on it.
+  logo mode.
 - **0.2.0** (not released separately) — WordPress/NativePress workflow:
   Media Library import guidance, config key `output_dir`, `--init`, theme-path
   warning, per-site `max_width` guidance; Arch/CachyOS support.

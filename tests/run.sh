@@ -427,6 +427,26 @@ mkdir hand && echo mine >hand/photo-100w.webp; run --set 100 -o hand photo.jpg
 check "--set never overwrites a file it did not make" eval 'test "$rc" -eq 1 && test "$(cat hand/photo-100w.webp)" = mine'
 mkdir other && cp alpha.png other/photo.png; run --set 100 -o out other/photo.png
 check "--set refuses a second source with the same name" eval 'test "$rc" -eq 1 && warned "already belongs to"'
+run --set 100 -o grow photo.jpg; echo mine >grow/photo-240w.webp; run --set 120 -o grow photo.jpg
+check "--set never overwrites a foreign file when a set grows" eval 'test "$rc" -eq 1 && test "$(cat grow/photo-240w.webp)" = mine'
+cp alpha.png photo-100w.png; stamp=$(stat -c %Y%i grow/photo-100w.webp); run -f -o grow photo-100w.png
+check "a plain conversion never takes a file of a set" eval 'test -f grow/photo-100w-1.webp && test "$stamp" = "$(stat -c %Y%i grow/photo-100w.webp)"'
+rm grow/.webpopt-names; run --set 100 -o grow photo.jpg
+check "--set without its records overwrites nothing" eval 'test "$rc" -eq 1 && warned "was not made by"'
+run --set 1440 --bleed -o wide photo.jpg
+check "--set --bleed: sizes is the whole viewport" grep -qF '"sizes": "100vw"' wide/photo.manifest.json
+run --set 40 --widths 20,30 -o low photo.jpg
+check "--set uses small ladder widths as given" test -f low/photo-20w.webp
+run --set 100 -n odd-rotated.jpg
+check "--set --dry-run skips what the real run skips" eval 'said "^skip" && ! said "^would  "'
+run --set 100 -n -o new photo.jpg other/photo.png
+check "--set --dry-run finds two sources with one name" eval 'test "$rc" -eq 1 && warned "already belongs to"'
+printf 'quality = 60\n' >.webpopt.conf; "$webpopt" --set 60 --kind logo -o conflogo photo.jpg >/dev/null 2>&1; rm .webpopt.conf
+check "--kind logo keeps the quality of the config file" grep -q 'logo q60 ' conflogo/photo.manifest.json
+run --set '' photo.jpg
+check "--set with an empty width is a usage error" test "$rc" -eq 2
+mkdir ini && (cd ini && "$webpopt" --init --dry-run >/dev/null)
+check "--init --dry-run writes nothing" test ! -e ini/.webpopt.conf
 run -o out photo.jpg
 check "a plain .webp and a set of the same source live side by side" eval 'test "$rc" -eq 0 && test -f out/photo.webp && test -f $m'
 run --set 100 -n -o none photo.jpg

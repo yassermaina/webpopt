@@ -13,7 +13,7 @@ Bash wrapper around `cwebp`. Originals are never modified or deleted.
 Optimize when all of these hold:
 
 - The image is a JPEG or PNG that will be served on a web page.
-- The site can use a `.webp` file: in a WordPress/NativePress site you can import
+- The site can use a `.webp` file: in a WordPress site you can import
   it into the Media Library as an attachment; in another project you may edit
   the code that serves its images.
 - The user has not asked to keep the original format.
@@ -42,7 +42,7 @@ If unsure whether optimization is wanted, ask once instead of guessing.
 2. Respect project preferences: `webpopt` automatically reads `.webpopt.conf`
    from the working directory or a parent. Run from inside the project and do
    not repeat or override its values unless the user asks for something else.
-3. WordPress/NativePress layout: keep the originals, the converted `.webp`
+3. WordPress layout: keep the originals, the converted `.webp`
    files and `.webpopt-names` in a **source-assets folder outside the theme**
    (for example `<site>/source-assets/img/`, never under `wp-content/themes/`).
    Convert with the output next to the originals or with
@@ -99,7 +99,7 @@ If unsure whether optimization is wanted, ask once instead of guessing.
    With `--set` the path after `->` is the manifest; a photo over the byte
    limit is `FAILED` and nothing of it is written.
 6. Use the new `.webp` only for `ok` / `up to date` files, and only for the
-   current task. In WordPress/NativePress, import the `.webp` into the
+   current task. In WordPress, import the `.webp` into the
    WordPress Media Library as an attachment and use the attachment ID in the
    theme/templates (for example through `wp_get_attachment_image`); never copy the `.webp` into the theme directory
    and never hard-code a file path. In a non-WordPress project, put the file

@@ -48,33 +48,25 @@ done
 
 # Package names differ by distribution.
 if command -v dnf >/dev/null 2>&1 || ! command -v pacman >/dev/null 2>&1; then
-  pkg_mgr=dnf   # Fedora first, so a stray pacman there cannot change its behavior
-  pkg_webp=libwebp-tools; pkg_jpeg=libjpeg-turbo-utils; pkg_file="file"
+  install=(sudo dnf install -y)       # Fedora first, so a stray pacman there cannot change its behavior
+  pkg_webp=libwebp-tools; pkg_jpeg=libjpeg-turbo-utils
 else
-  pkg_mgr=pacman
-  pkg_webp=libwebp-utils; pkg_jpeg=libjpeg-turbo; pkg_file="file"
+  install=(sudo pacman -S --needed)
+  pkg_webp=libwebp-utils; pkg_jpeg=libjpeg-turbo
 fi
 
 missing=()
 command -v cwebp >/dev/null 2>&1    || missing+=("$pkg_webp")
 command -v jpegtran >/dev/null 2>&1 || missing+=("$pkg_jpeg")
-command -v file >/dev/null 2>&1     || missing+=("$pkg_file")
+command -v file >/dev/null 2>&1     || missing+=(file)
 
 if ((${#missing[@]} > 0)); then
-  if ((install_deps)) && command -v "$pkg_mgr" >/dev/null 2>&1; then
+  if ((install_deps)) && command -v "${install[1]}" >/dev/null 2>&1; then
     echo "Installing system packages: ${missing[*]}"
-    if [[ $pkg_mgr == pacman ]]; then
-      sudo pacman -S --needed "${missing[@]}"
-    else
-      sudo dnf install -y "${missing[@]}"
-    fi
+    "${install[@]}" "${missing[@]}"
   else
     echo "Missing packages: ${missing[*]}" >&2
-    if [[ $pkg_mgr == pacman ]]; then
-      echo "Install them first (Arch/CachyOS: sudo pacman -S ${missing[*]})." >&2
-    else
-      echo "Install them first (Fedora: sudo dnf install ${missing[*]})." >&2
-    fi
+    echo "Install them first: ${install[*]} ${missing[*]}" >&2
     exit 3
   fi
 fi
