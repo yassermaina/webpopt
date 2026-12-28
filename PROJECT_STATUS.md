@@ -1,11 +1,13 @@
 # Project Status
 
-**Version:** 0.2.0 on branch `cachyos` (2026-11-24, not released; `main` is 0.1.1, 2026-11-15).
-**State:** 0.1.1 complete and released; 0.2.0 is the local CachyOS/NativePress work.
+**Version:** 0.3.0 (2026-12-28). 0.2.0 was never released on its own; 0.3.0 contains it.
 
 ## Releases
 
-- **0.2.0** (branch `cachyos`, unreleased) — WordPress/NativePress workflow:
+- **0.3.0** — responsive sets (`--set`): several widths per image, manifest with
+  `srcset`, `sizes`, width and height, sizes for cropped photos, byte limits,
+  logo mode; NativePress' `np-images` runs on it.
+- **0.2.0** (not released separately) — WordPress/NativePress workflow:
   Media Library import guidance, config key `output_dir`, `--init`, theme-path
   warning, per-site `max_width` guidance; Arch/CachyOS support.
 - **0.1.1** — EXIF rotation is lossless-only (images that cannot be rotated

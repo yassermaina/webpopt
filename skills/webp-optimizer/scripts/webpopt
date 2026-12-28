@@ -6,7 +6,7 @@ set -u
 set -o pipefail
 export LC_ALL=C
 
-VERSION="0.2.0"
+VERSION="0.3.0"
 PROG="webpopt"
 CONFIG_NAME=".webpopt.conf"
 NAMES_FILE=".webpopt-names"
@@ -28,6 +28,16 @@ output_dir=""
 config_file=""
 use_config=1
 init=0
+set_slot=""               # --set: "" = one WebP per source, else W or WxH
+set_kind=photo
+set_bleed=0
+set_sizes=""
+set_url_prefix=""
+set_widths=480,768,1024,1920
+set_max_bytes=1048576
+set_warn_bytes=256000
+set_opts_used=""
+quality_from_cli=0
 config_output_dir=""
 theme_warned=0
 
@@ -58,6 +68,15 @@ Options:
       --lossless        Lossless encoding (good for flat-color PNG artwork)
       --metadata MODE   Metadata to keep: none, icc (default) or all
       --min-savings P   Keep the WebP only if at least P% smaller (default 0)
+      --set W[xH]       Build a responsive set instead of one file, for an image
+                        shown at most W pixels wide (see "Responsive sets")
+      --kind KIND       With --set: photo (default) or logo
+      --bleed           With --set: the image spans the viewport, add 3840 px
+      --sizes TEXT      With --set: the "sizes" value for the manifest
+      --url-prefix URL  With --set: put URL before the file names in "srcset"
+      --widths LIST     With --set: ladder widths (default 480,768,1024,1920)
+      --max-bytes N     With --set: no file may be bigger (default 1048576)
+      --warn-bytes N    With --set: warn about bigger photos (default 256000)
   -f, --force           Re-encode even when the .webp is up to date
   -n, --dry-run         Show what would happen without writing anything
       --config FILE     Use FILE instead of searching for $CONFIG_NAME
@@ -77,7 +96,18 @@ any parent directory (keys: quality, effort, max_width, max_height, lossless,
 metadata, min_savings, recursive, output_dir; output_dir is relative to the
 file, and -o overrides it).
 
-WordPress / NativePress: keep the originals and $NAMES_FILE in a source-assets
+Responsive sets (--set): writes <stem>-<width>w.webp for each width and
+<stem>.manifest.json with the ready "srcset", "sizes", width and height. The
+widths are the ladder plus the slot at 1x and 2x (3x for a logo), never above
+the source. For a photo cropped into a fixed box (object-fit: cover) give the
+box as WxH: the photo is then drawn as wide as max(W, H x photo ratio), and the
+set and "sizes" follow that. A photo over --max-bytes is encoded again at lower
+quality, down to 60 (logo 70), and fails if it still does not fit. A logo is
+encoded lossy and lossless, and the smaller file is kept.
+
+WordPress / NativePress: a set is for images served outside the Media Library;
+WordPress builds its own sizes, so import one good original there (no --set).
+Keep the originals and $NAMES_FILE in a source-assets
 folder outside the theme (for example <site>/source-assets/), choose max_width
 per site (WordPress builds its sub-sizes from the uploaded original), then
 import each .webp into the WordPress Media Library as an attachment and use the
@@ -347,40 +377,27 @@ lossy_rotation_reason() {
   printf 'EXIF orientation %s cannot be applied without losing edge pixels, keep using the original' "$1"
 }
 
-# process SRC DEST_DIR - convert one image.
-process() {
-  local src=$1 dest_dir=$2
-  local mime info w=0 h=0 t orient="" jt_op="" work tmp rc stale=""
-  local -a resize=() enc=()
-
-  [[ -f $src && -r $src ]] || { fail "$src" "not a readable file"; return; }
-  warn_if_in_theme "$src" "$dest_dir"
-
+# probe_type SRC - set the global mime; report and return 1 for anything that is
+# not a still JPEG or PNG.
+probe_type() {
+  local src=$1
   mime=$(file -b --mime-type -- "$src" 2>/dev/null) || mime=""
   case $mime in
     image/jpeg|image/png) ;;
-    *) skip "$src" "not a JPEG or PNG"; return ;;
+    *) skip "$src" "not a JPEG or PNG"; return 1 ;;
   esac
 
   if [[ $mime == image/png ]] && head -c 4096 -- "$src" | grep -aq 'acTL'; then
     skip "$src" "animated PNG is not supported"
-    return
+    return 1
   fi
+}
 
-  if ! resolve_output "$src" "$dest_dir"; then
-    fail "$src" "file names containing tabs or newlines are not supported"
-    return
-  fi
-
-  if [[ -e $out ]]; then
-    if ((!force)) && [[ ! $src -nt $out ]]; then
-      ((dry_run)) || save_name "$dest_dir" "$out_key"
-      skip "$src" "up to date: $out"
-      return
-    fi
-    [[ $src -nt $out ]] && stale=", existing $out is out of date"
-  fi
-
+# probe_size SRC - set the globals w and h (0 = unknown, as displayed), orient and
+# jt_op (the jpegtran operation that applies the EXIF orientation, or empty).
+probe_size() {
+  local src=$1 info t
+  w=0; h=0; orient=""; jt_op=""
   info=$(file -b -- "$src" 2>/dev/null) || info=""
   if [[ $mime == image/png && $info =~ ,\ ([0-9]+)\ x\ ([0-9]+), ]] ||
      [[ $mime == image/jpeg && $info =~ ,\ ([0-9]+)x([0-9]+),\ components ]]; then
@@ -406,8 +423,55 @@ process() {
   fi
   if [[ -n $jt_op ]] && ! command -v jpegtran >/dev/null 2>&1; then
     fail "$src" "has EXIF orientation $orient but jpegtran is missing (Fedora: dnf install libjpeg-turbo-utils; Arch: pacman -S libjpeg-turbo)"
+    return 1
+  fi
+}
+
+# orient_copy SRC - set the global work to SRC, or to an upright temporary copy.
+orient_copy() {
+  local src=$1 rc
+  work=$src
+  [[ -n $jt_op ]] || return 0
+  work=$(mktemp "${TMPDIR:-/tmp}/webpopt.XXXXXXXX") || { fail "$src" "mktemp failed"; return 1; }
+  tmp_files+=("$work")
+  apply_orientation "$src" "$work" "$jt_op"
+  rc=$?
+  ((rc == 0)) && return 0
+  rm -f -- "$work"
+  if ((rc == 2)); then
+    skip "$src" "$(lossy_rotation_reason "$orient")"
+  else
+    fail "$src" "jpegtran could not apply EXIF orientation $orient"
+  fi
+  return 1
+}
+
+# process SRC DEST_DIR - convert one image.
+process() {
+  local src=$1 dest_dir=$2
+  local mime w h orient jt_op work tmp rc stale=""
+  local -a resize=() enc=()
+
+  [[ -f $src && -r $src ]] || { fail "$src" "not a readable file"; return; }
+  warn_if_in_theme "$src" "$dest_dir"
+
+  probe_type "$src" || return
+
+  if ! resolve_output "$src" "$dest_dir"; then
+    fail "$src" "file names containing tabs or newlines are not supported"
     return
   fi
+
+  if [[ -e $out ]]; then
+    if ((!force)) && [[ ! $src -nt $out ]]; then
+      ((dry_run)) || save_name "$dest_dir" "$out_key"
+      skip "$src" "up to date: $out"
+      return
+    fi
+    [[ $src -nt $out ]] && stale=", existing $out is out of date"
+  fi
+
+  probe_size "$src" || return
 
   # Resize: fit inside max_width x max_height, keep aspect ratio, never upscale.
   if ((max_width > 0 || max_height > 0)); then
@@ -447,22 +511,7 @@ process() {
     return
   fi
 
-  work=$src
-  if [[ -n $jt_op ]]; then
-    work=$(mktemp "${TMPDIR:-/tmp}/webpopt.XXXXXXXX") || { fail "$src" "mktemp failed"; return; }
-    tmp_files+=("$work")
-    apply_orientation "$src" "$work" "$jt_op"
-    rc=$?
-    if ((rc != 0)); then
-      rm -f -- "$work"
-      if ((rc == 2)); then
-        skip "$src" "$(lossy_rotation_reason "$orient")"
-      else
-        fail "$src" "jpegtran could not apply EXIF orientation $orient"
-      fi
-      return
-    fi
-  fi
+  orient_copy "$src" || return
 
   tmp=$(mktemp "$dest_dir/.webpopt.XXXXXXXX") || { fail "$src" "cannot write to $dest_dir"; return; }
   tmp_files+=("$tmp")
@@ -503,6 +552,181 @@ process() {
   say "ok       $src -> $out  $(human "$s_src") -> $(human "$s_new") (-$(((s_src - s_new) * 100 / s_src))%)"
 }
 
+# ---- responsive sets (--set) -------------------------------------------------
+
+# webp_size FILE - print "width height" from a WebP header.
+webp_size() {
+  local -a b
+  read -r -a b <<<"$(od -An -v -tu1 -N 30 -- "$1" 2>/dev/null | tr -s ' \n' ' ')"
+  ((${#b[@]} >= 30)) || return 1
+  case ${b[15]} in
+    32) printf '%d %d\n' $(((b[26] | b[27] << 8) & 16383)) $(((b[28] | b[29] << 8) & 16383)) ;;      # "VP8 "
+    76) printf '%d %d\n' $((((b[21] | b[22] << 8) & 16383) + 1)) \
+          $((((b[22] >> 6 | b[23] << 2 | b[24] << 10) & 16383) + 1)) ;;                              # "VP8L"
+    88) printf '%d %d\n' $(((b[24] | b[25] << 8 | b[26] << 16) + 1)) $(((b[27] | b[28] << 8 | b[29] << 16) + 1)) ;; # "VP8X"
+    *) return 1 ;;
+  esac
+}
+
+json_str() { # a JSON string; control characters cannot occur (checked by the callers)
+  local v=${1//\\/\\\\}
+  printf '"%s"' "${v//\"/\\\"}"
+}
+
+url_name() { # percent-encode what would break a "srcset" (spaces, commas, ...)
+  local v=$1 out_v="" c i
+  for ((i = 0; i < ${#v}; i++)); do
+    c=${v:i:1}
+    case $c in
+      [A-Za-z0-9._~-]) out_v+=$c ;;
+      *) printf -v c '%%%02X' "$(($(printf '%d' "'$c") & 255))"; out_v+=$c ;;
+    esac
+  done
+  printf '%s' "$out_v"
+}
+
+# set_width_list SLOT SOURCE_WIDTH - the widths of one set, one per line, ascending.
+set_width_list() {
+  local slot=$1 sw=$2 cap x floor=240
+  cap=$((slot * set_factor))
+  local -a ladder want
+  IFS=, read -r -a ladder <<<"$set_widths"
+  ((slot < floor)) && floor=$slot
+  want=("$slot" "$cap")
+  for x in "${ladder[@]}"; do ((x <= cap)) && want+=("$x"); done
+  ((set_bleed)) && want+=(1920 3840)
+  for x in "${want[@]}"; do
+    ((x >= floor)) || continue
+    ((x > sw)) && x=$sw
+    printf '%d\n' "$x"
+  done | sort -nu
+}
+
+# process_set SRC DEST_DIR - build every size of one image and its manifest.
+process_set() {
+  local src=$1 dest_dir=$2 mime w h orient jt_op work stem manifest key size q q_min x f tmp tmp2 dim
+  local slot=${set_slot%x*} drawn sizes settings files="" srcset="" lossless_used line="" big=0
+  local set_factor=2 box_h=0
+  local -a widths=() made=() names=() extra=()
+  [[ -f $src && -r $src ]] || { fail "$src" "not a readable file"; return; }
+  warn_if_in_theme "$src" "$dest_dir"
+  probe_type "$src" || return
+  probe_size "$src" || return
+  ((w > 0 && h > 0)) || { fail "$src" "cannot read image dimensions"; return; }
+
+  [[ $set_kind == logo ]] && set_factor=3
+  drawn=$slot
+  sizes="(max-width: ${slot}px) 100vw, ${slot}px"
+  if [[ $set_slot == *x* ]]; then       # the photo covers a box: its drawn width follows the box height too
+    box_h=$(((${set_slot#*x} * w + h - 1) / h))
+    ((box_h > drawn)) && drawn=$box_h
+    sizes="(max-width: ${slot}px) max(100vw, ${box_h}px), ${drawn}px"
+  fi
+  [[ -n $set_sizes ]] && sizes=$set_sizes
+  mapfile -t widths < <(set_width_list "$drawn" "$w")
+  ((w < drawn * set_factor)) &&
+    say "small    $src is ${w}px wide; $((drawn * set_factor))px are needed for a sharp picture on a high-density screen"
+
+  stem=${src##*/}
+  stem=${stem%.*}
+  manifest="$stem.manifest.json"
+  load_names "$dest_dir"
+  key=$(realpath -m -s --relative-to="$dest_dir" -- "$src" 2>/dev/null) || key=$src
+  key="set:$key"                        # its own record: the same source may also have a plain .webp
+  [[ $key == *[$'\001'-$'\037']* ]] && { fail "$src" "file names containing control characters are not supported"; return; }
+  if [[ -n ${owner_of[$dest_dir//$manifest]:-} ]]; then
+    [[ ${owner_of[$dest_dir//$manifest]} == "$key" ]] || {
+      fail "$src" "$dest_dir/$manifest already belongs to ${owner_of[$dest_dir//$manifest]#set:}; rename one of the two"; return; }
+  elif [[ -e $dest_dir/$manifest ]]; then # a set made before the record existed is adopted when it names this source
+    grep -qF "\"source\": $(json_str "${src##*/}")" "$dest_dir/$manifest" || {
+      fail "$src" "$dest_dir/$manifest exists and was not made from this file"; return; }
+  else
+    for x in "${widths[@]}"; do
+      [[ -e $dest_dir/$stem-${x}w.webp ]] && { fail "$src" "$dest_dir/$stem-${x}w.webp exists and was not made by $PROG --set"; return; }
+    done
+  fi
+
+  q=$quality; q_min=60
+  if [[ $set_kind == logo ]]; then
+    ((quality_from_cli)) || q=85
+    q_min=70; extra=(-alpha_q 100 -exact)
+  fi
+  ((q < q_min)) && q_min=$q
+  settings="${widths[*]} $set_kind q$q m$effort $metadata $set_max_bytes $set_url_prefix $sizes"
+  if ((!force)) && [[ -f $dest_dir/$manifest && ! $src -nt $dest_dir/$manifest ]] &&
+     grep -qF "\"settings\": $(json_str "$settings")" "$dest_dir/$manifest"; then
+    for x in "${widths[@]}"; do [[ -f $dest_dir/$stem-${x}w.webp ]] || big=1; done
+    ((big)) || { skip "$src" "up to date: $dest_dir/$manifest"; return; }
+    big=0
+  fi
+  if ((dry_run)); then
+    n_converted=$((n_converted + 1))
+    say "would    $src -> $dest_dir/$manifest (widths ${widths[*]})"
+    return
+  fi
+  mkdir -p -- "$dest_dir" || { fail "$src" "cannot create $dest_dir"; return; }
+  orient_copy "$src" || return
+
+  local cur
+  for x in "${widths[@]}"; do
+    tmp=$(mktemp "$dest_dir/.webpopt.XXXXXXXX") || { fail "$src" "cannot write to $dest_dir"; big=1; break; }
+    tmp_files+=("$tmp"); made+=("$tmp"); names+=("$stem-${x}w.webp")
+    cur=$q; lossless_used=0
+    while :; do
+      if ! cwebp -quiet -mt -q "$cur" -m "$effort" -metadata "$metadata" "${extra[@]}" -resize "$x" 0 -o "$tmp" -- "$work" >/dev/null 2>&1 || [[ ! -s $tmp ]]; then
+        fail "$src" "cwebp failed at ${x}px"; big=1; break 2
+      fi
+      size=$(stat -c %s -- "$tmp")
+      ((size <= set_max_bytes || cur <= q_min)) && break
+      cur=$((cur - 5)); ((cur < q_min)) && cur=$q_min
+    done
+    if [[ $set_kind == logo ]]; then    # flat artwork is often smaller, and exact, without loss
+      tmp2=$(mktemp "$dest_dir/.webpopt.XXXXXXXX") || { fail "$src" "cannot write to $dest_dir"; big=1; break; }
+      tmp_files+=("$tmp2")
+      if cwebp -quiet -mt -lossless -exact -m "$effort" -metadata "$metadata" -resize "$x" 0 -o "$tmp2" -- "$work" >/dev/null 2>&1 &&
+         [[ -s $tmp2 ]] && (($(stat -c %s -- "$tmp2") <= size)); then
+        mv -f -- "$tmp2" "$tmp"; size=$(stat -c %s -- "$tmp"); cur=100; lossless_used=1
+      fi
+      rm -f -- "$tmp2"
+    fi
+    if ((size > set_max_bytes)); then
+      fail "$src" "$(human "$size") at ${x}px is above the limit of $(human "$set_max_bytes") even at quality $cur"; big=1; break
+    fi
+    [[ $set_kind == photo ]] && ((x >= 1024 && size > set_warn_bytes)) &&
+      warn "warning: $stem-${x}w.webp is $(human "$size"), above $(human "$set_warn_bytes"); fine only for an image that spans the viewport"
+    dim=$(webp_size "$tmp") || { fail "$src" "cannot read the size of the new file"; big=1; break; }
+    files+="${files:+,}
+    {\"file\": $(json_str "$stem-${x}w.webp"), \"width\": ${dim% *}, \"height\": ${dim#* }, \"bytes\": $size, \"quality\": $cur, \"lossless\": $( ((lossless_used)) && echo true || echo false)}"
+    srcset+="${srcset:+, }$set_url_prefix$(url_name "$stem-${x}w.webp") ${dim% *}w"
+    line+="${line:+, }${dim% *}w $(human "$size")"
+  done
+  [[ $work != "$src" ]] && rm -f -- "$work"
+  if ((big)); then
+    rm -f -- "${made[@]}"
+    return
+  fi
+
+  tmp=$(mktemp "$dest_dir/.webpopt.XXXXXXXX") || { fail "$src" "cannot write to $dest_dir"; rm -f -- "${made[@]}"; return; }
+  tmp_files+=("$tmp")
+  {
+    printf '{\n  "source": %s,\n  "source_width": %d,\n  "source_height": %d,\n' "$(json_str "${src##*/}")" "$w" "$h"
+    printf '  "slot_width": %d,\n  "drawn_width": %d,\n  "kind": "%s",\n  "bleed": %s,\n' "$slot" "$drawn" "$set_kind" "$( ((set_bleed)) && echo true || echo false)"
+    printf '  "sizes": %s,\n  "srcset": %s,\n' "$(json_str "$sizes")" "$(json_str "$srcset")"
+    printf '  "src": %s,\n  "width": %d,\n  "height": %d,\n' "$(json_str "$set_url_prefix$(url_name "$stem-${widths[-1]}w.webp")")" "${dim% *}" "${dim#* }"
+    printf '  "settings": %s,\n  "files": [%s\n  ]\n}\n' "$(json_str "$settings")" "$files"
+  } >"$tmp"
+  chmod 644 -- "$tmp" "${made[@]}" 2>/dev/null
+  for f in "${!made[@]}"; do
+    mv -f -- "${made[f]}" "$dest_dir/${names[f]}" || { fail "$src" "cannot write $dest_dir/${names[f]}"; return; }
+  done
+  mv -f -- "$tmp" "$dest_dir/$manifest" || { fail "$src" "cannot write $dest_dir/$manifest"; return; }
+  name_of[$dest_dir//$key]=$manifest
+  owner_of[$dest_dir//$manifest]=$key
+  save_name "$dest_dir" "$key"
+  n_converted=$((n_converted + 1))
+  say "ok       $src -> $dest_dir/$manifest  ($line)"
+}
+
 process_dir() {
   local dir=${1%/} f rel dest
   local -a depth=()
@@ -515,7 +739,7 @@ process_dir() {
     else
       dest=${f%/*}
     fi
-    process "$f" "$dest"
+    "$convert" "$f" "$dest"
   done < <(find "$dir" "${depth[@]}" \
              \( -name .git -o -name node_modules \) -prune -o \
              -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' \) -print0 | sort -z)
@@ -560,7 +784,20 @@ need_arg() { (($2 >= 2)) || die 2 "option $1 needs a value"; }
 
 while (($# > 0)); do
   case $1 in
-    -q|--quality)     need_arg "$1" $#; cli_opts+=(quality "$2"); shift ;;
+    --set)            need_arg "$1" $#; set_slot=$2; shift ;;
+    --kind|--sizes|--url-prefix|--widths|--max-bytes|--warn-bytes)
+                      need_arg "$1" $#; set_opts_used=$1
+                      case $1 in
+                        --kind)       set_kind=$2 ;;
+                        --sizes)      set_sizes=$2 ;;
+                        --url-prefix) set_url_prefix=${2%/}/ ;;
+                        --widths)     set_widths=$2 ;;
+                        --max-bytes)  set_max_bytes=$2 ;;
+                        --warn-bytes) set_warn_bytes=$2 ;;
+                      esac
+                      shift ;;
+    --bleed)          set_bleed=1; set_opts_used=$1 ;;
+    -q|--quality)     need_arg "$1" $#; quality_from_cli=1; cli_opts+=(quality "$2"); shift ;;
     -e|--effort)      need_arg "$1" $#; cli_opts+=(effort "$2"); shift ;;
     -w|--max-width)   need_arg "$1" $#; cli_opts+=(max_width "$2"); shift ;;
     -H|--max-height)  need_arg "$1" $#; cli_opts+=(max_height "$2"); shift ;;
@@ -583,6 +820,25 @@ while (($# > 0)); do
   esac
   shift
 done
+
+convert=process
+if [[ -n $set_slot ]]; then
+  convert=process_set
+  ((init)) && die 2 "--set and --init cannot be combined"
+  [[ $set_slot =~ ^[1-9][0-9]{0,4}(x[1-9][0-9]{0,4})?$ ]] || die 2 "--set needs a width in pixels, or WIDTHxHEIGHT, got '$set_slot'"
+  [[ $set_kind == photo || $set_kind == logo ]] || die 2 "--kind must be photo or logo, got '$set_kind'"
+  [[ $set_widths =~ ^[1-9][0-9]{0,4}(,[1-9][0-9]{0,4})*$ ]] || die 2 "--widths must be whole numbers separated by commas, got '$set_widths'"
+  [[ $set_max_bytes =~ ^[1-9][0-9]{0,9}$ && $set_warn_bytes =~ ^[1-9][0-9]{0,9}$ ]] || die 2 "--max-bytes and --warn-bytes must be whole numbers"
+  [[ $set_sizes$set_url_prefix == *[$'\001'-$'\037']* ]] && die 2 "--sizes and --url-prefix must not contain control characters"
+  [[ $set_url_prefix == *[[:space:],]* ]] && die 2 "--url-prefix must not contain spaces or commas (percent-encode them)"
+  for ((i = 0; i < ${#cli_opts[@]}; i += 2)); do
+    case ${cli_opts[i]} in
+      max_width|max_height|min_savings|lossless) die 2 "--set cannot be combined with --${cli_opts[i]//_/-}" ;;
+    esac
+  done
+elif [[ -n $set_opts_used ]]; then
+  die 2 "$set_opts_used needs --set"
+fi
 
 if ((init)); then
   write_init_config
@@ -623,13 +879,13 @@ for p in "${inputs[@]}"; do
     d=.
     [[ $p == */* ]] && d=${p%/*}
     [[ -n $d ]] || d=/
-    process "$p" "${output_dir:-$d}"
+    "$convert" "$p" "${output_dir:-$d}"
   else
     fail "$p" "no such file or directory"
   fi
 done
 
-((n_converted > 0 && !dry_run)) &&
+[[ -z $set_slot ]] && ((n_converted > 0 && !dry_run)) &&
   say "note     WordPress/NativePress: import each .webp into the Media Library as an attachment and use its attachment ID in the theme/templates"
 verb="converted"
 ((dry_run)) && verb="would convert"

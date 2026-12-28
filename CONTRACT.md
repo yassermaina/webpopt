@@ -9,11 +9,12 @@ here require changing this file in the same commit and a major version bump.
 Convert JPEG and PNG images to optimized WebP for websites, from the command
 line and through a portable Agent Skill.
 
-In scope: single files and batches, optional shrink-to-fit resize, a
+In scope: single files and batches, optional shrink-to-fit resize, responsive
+sets (several widths of one image and a manifest with `srcset`/`sizes`), a
 project-level preference file, an installer for Fedora and Arch/CachyOS, the Skill.
 
 Out of scope: other input or output formats (AVIF, GIF, SVG, animation),
-cropping or art direction, editing HTML/CSS, watch mode, daemons, GUIs,
+cropping the pixels or art direction, editing HTML/CSS, watch mode, daemons, GUIs,
 network access, telemetry, parallel job scheduling.
 
 ## 2. Behavior
@@ -48,6 +49,17 @@ network access, telemetry, parallel job scheduling.
    a one-line summary. Informational lines start with `config`, `wrote` or
    `note`. Errors go to stderr.
 
+10. **Responsive set** (`--set W` or `--set WxH`): writes `<stem>-<width>w.webp`
+   per width and `<stem>.manifest.json`. Widths are the ladder up to the largest
+   density, plus the slot at 1x and 2x (logo 3x), plus 1920 and 3840 with
+   `--bleed`; each is capped by the source width. `WxH` is a box the image
+   covers: its slot is max(W, H × ratio). No file exceeds `--max-bytes`:
+   quality is lowered to 60 (logo 70) at most, then the image fails. A logo
+   keeps the smaller of the lossy and the lossless file. `max_width`,
+   `max_height`, `min_savings` and `lossless` do not apply, and rule 4.3
+   (smaller than the source) neither: a set is judged by its limits. All files
+   of a set are written together or not at all; the manifest is written last.
+
 ## 3. Output names
 
 1. The output keeps the source's stem: `<stem>.webp`. If that name is not
@@ -68,6 +80,10 @@ network access, telemetry, parallel job scheduling.
    is never overwritten, with or without `--force`.
 7. The record is plain text, appended to, never executed. File names
    containing a tab or newline cannot be recorded and are rejected.
+8. A set is recorded once, as `<stem>.manifest.json<TAB>set:<source>`; the
+   record covers its files. An unrecorded manifest that names the same source
+   file is adopted. A name taken by another source, or a set file that exists
+   without a manifest, fails the image; nothing is overwritten.
 
 ## 4. Safety rules
 

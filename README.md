@@ -12,15 +12,16 @@ same way.
 - Optional shrink-to-fit resize: no cropping, aspect ratio kept, never upscales.
 - Keeps transparency, applies EXIF orientation losslessly, never touches the originals.
 - Skips work that is not needed and discards a WebP that is not smaller.
+- Builds responsive sets: several sizes per photo with ready `srcset`, `sizes`, width and height.
 - Never overwrites a `.webp` it did not create; name clashes get `photo-1.webp`, `photo-2.webp`, ….
 
 ## Install (Fedora, Arch/CachyOS)
 
 ```sh
-curl -fsSLO https://github.com/yassermaina/webpopt/releases/download/v0.1.1/webpopt-0.1.1.tar.gz
-curl -fsSLO https://github.com/yassermaina/webpopt/releases/download/v0.1.1/webpopt-0.1.1.tar.gz.sha256
-sha256sum -c webpopt-0.1.1.tar.gz.sha256
-tar xzf webpopt-0.1.1.tar.gz && cd webpopt-0.1.1
+curl -fsSLO https://github.com/yassermaina/webpopt/releases/download/v0.3.0/webpopt-0.3.0.tar.gz
+curl -fsSLO https://github.com/yassermaina/webpopt/releases/download/v0.3.0/webpopt-0.3.0.tar.gz.sha256
+sha256sum -c webpopt-0.3.0.tar.gz.sha256
+tar xzf webpopt-0.3.0.tar.gz && cd webpopt-0.3.0
 ./install.sh --skill claude        # drop --skill to install the CLI only
 ```
 
@@ -58,6 +59,7 @@ webpopt [options] <file|directory>...
 | `-n, --dry-run` | Show what would happen, write nothing |
 | `--config FILE` / `--no-config` | Choose or ignore the config file |
 | `--init` | Write a starter `.webpopt.conf` here (uses `-w`, `-o`, `-q`, `-e`; `max_width` defaults to 1920); refuses to overwrite |
+| `--set W[xH]` | Build a responsive set for an image shown at most W px wide (see below) |
 | `-Q, --quiet` | Only warnings and errors |
 
 Examples:
@@ -86,6 +88,39 @@ keeps a WebP that is not smaller.
 
 Exit status: `0` success (skips included), `1` at least one file failed,
 `2` usage or config error, `3` missing dependency.
+
+### Responsive sets
+
+One file per photo is either too big for a phone or blurry on a large screen.
+`--set` builds the sizes a page needs and writes a manifest with the ready
+attributes. Measure the slot from the rendered page, not from the design file.
+
+```sh
+webpopt --set 800 -o out hero.jpg                    # shown at most 800 px wide
+webpopt --set 1440 --bleed -o out hero.jpg           # spans the viewport: adds 3840 px
+webpopt --set 400x500 -o out team.jpg                # cropped into a 400 x 500 box (object-fit: cover)
+webpopt --set 180 --kind logo -o out logo.png        # up to 3x, lossless when that is smaller
+```
+
+This writes `hero-480w.webp`, `hero-768w.webp`, `hero-800w.webp`, … and
+`hero.manifest.json` with `srcset`, `sizes`, `src`, `width` and `height`:
+
+```html
+<img src="…/hero-1600w.webp" srcset="…" sizes="(max-width: 800px) 100vw, 800px" width="1600" height="900" alt="…">
+```
+
+- Widths: 480, 768, 1024, 1920 (`--widths`) up to twice the slot, plus the slot
+  itself at 1x and 2x (3x for a logo). Never above the source: a source that is
+  too small is reported as `small`.
+- A photo that covers a fixed box is drawn as wide as max(box width, box height ×
+  photo ratio). With `--set WxH` the widths and `sizes` follow that; with the box
+  width alone a wide photo in a tall box looks blurry.
+- `--max-bytes` (default 1 MB) is a hard limit: quality is lowered in steps, down
+  to 60 (logo 70), then the image fails and nothing of it is written.
+  `--warn-bytes` (default 250 KB) only warns, for photos from 1024 px up.
+- `--sizes` replaces the calculated value, `--url-prefix` goes before each name.
+- Sets are for images served outside the WordPress Media Library. WordPress
+  builds its own sizes: import one good original there, made without `--set`.
 
 ### What it guarantees
 
@@ -122,6 +157,9 @@ gets the plain name (directories are processed in sorted order). An existing
 `<name>.webp` with no record is adopted only if it is not older than the
 source (so it is not rewritten at that point); otherwise it is treated as
 someone else's file and left alone.
+
+A set is recorded by its manifest (`set:` before the source). Two sources with the
+same name cannot share a set in one directory: the second one fails.
 
 The full behavior is specified in [CONTRACT.md](CONTRACT.md).
 

@@ -1,6 +1,6 @@
 ---
 name: webp-optimizer
-description: Convert JPEG/PNG images to optimized WebP for websites with the bundled webpopt CLI (Bash + cwebp), optionally shrinking oversized images. Use when adding, replacing or preparing raster images (photos, hero images, screenshots, thumbnails, PNG graphics) for a web page or site, or when asked to optimize, compress, resize or convert site images. Do not use for SVG, GIF or animated images, favicons and app icons, files that are already WebP/AVIF, or images whose format must stay unchanged (email, Open Graph, print, downloads).
+description: Convert JPEG/PNG images to optimized WebP for websites with the bundled webpopt CLI (Bash + cwebp), optionally shrinking oversized images or building responsive sets (several sizes per photo with srcset and sizes). Use when adding, replacing or preparing raster images (photos, hero images, screenshots, thumbnails, PNG graphics) for a web page or site, or when asked to optimize, compress, resize or convert site images. Do not use for SVG, GIF or animated images, favicons and app icons, files that are already WebP/AVIF, or images whose format must stay unchanged (email, Open Graph, print, downloads).
 ---
 
 # WebP Optimizer
@@ -58,6 +58,21 @@ If unsure whether optimization is wanted, ask once instead of guessing.
    webpopt -r -o public/img src/img             # batch into another directory
    ```
 
+   For an image that the page serves itself (not through a CMS that builds its
+   own sizes) build a **responsive set** instead of one file:
+
+   ```sh
+   webpopt --set 800 -o out hero.jpg            # shown at most 800 px wide
+   webpopt --set 1440 --bleed -o out hero.jpg   # spans the viewport
+   webpopt --set 400x500 -o out team.jpg        # cropped into a box (object-fit: cover): give width x height
+   webpopt --set 180 --kind logo -o out logo.png
+   ```
+
+   Measure the slot from the rendered page. Copy `srcset`, `sizes`, `src`,
+   `width` and `height` from `<stem>.manifest.json` into the markup; do not
+   write them by hand. `small` means the source has too few pixels for a sharp
+   picture: say so, never enlarge it silently.
+
    Without a config file the defaults are quality 80 and effort 6. Choose a
    `--max-width` only when you know the largest size the image is displayed at
    (use about twice the CSS width for high-density screens). Use `--lossless`
@@ -81,6 +96,8 @@ If unsure whether optimization is wanted, ask once instead of guessing.
      referencing the original file. Do not retry with `--force`, lower quality
      or another tool to get a WebP anyway.
    - `FAILED`: keep the original and report the error.
+   With `--set` the path after `->` is the manifest; a photo over the byte
+   limit is `FAILED` and nothing of it is written.
 6. Use the new `.webp` only for `ok` / `up to date` files, and only for the
    current task. In WordPress/NativePress, import the `.webp` into the
    WordPress Media Library as an attachment and use the attachment ID in the
@@ -136,4 +153,5 @@ the site ever shows, not the camera size. Choose it per site: about 1920 for
 full-width heroes, 1200 for content images, 600-800 for product thumbnails and
 cards. Check the site's registered sizes (theme `add_image_size` calls, or
 `wp media image-size`) and use about twice the largest CSS width for
-high-density screens. `webpopt` never upscales.
+high-density screens. `webpopt` never upscales. WordPress needs this one good
+original only: do not import the files of a `--set` as separate attachments.

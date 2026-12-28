@@ -384,6 +384,62 @@ check "missing cwebp is reported with exit 3" test $? -eq 3
 run
 check "no input is a usage error (exit 2)" test "$rc" -eq 2
 
+# --- responsive sets (--set) -------------------------------------------------
+fresh
+before=$(sums ./*.png ./*.jpg)
+run --set 100 -o out photo.jpg
+m=out/photo.manifest.json
+check "--set writes the slot at 1x and 2x, never above the source" \
+  eval 'test "$rc" -eq 0 && test "$(dims out/photo-100w.webp)" = 100x75 && test "$(dims out/photo-200w.webp)" = 200x150 && test "$(find out -name "*.webp" | wc -l)" -eq 2'
+check "--set manifest: srcset, sizes, width and height of the biggest file" \
+  eval 'grep -qF "\"srcset\": \"photo-100w.webp 100w, photo-200w.webp 200w\"" $m && grep -qF "\"sizes\": \"(max-width: 100px) 100vw, 100px\"" $m && grep -qF "\"width\": 200," $m && grep -qF "\"height\": 150," $m'
+if command -v python3 >/dev/null 2>&1; then check "--set manifest is valid JSON" python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$m"; fi
+check "--set leaves sources and no temp files" eval 'test "$before" = "$(sums ./*.png ./*.jpg)" && no_temp'
+stamp=$(stat -c %Y%i "$m")
+run --set 100 -o out photo.jpg
+check "--set again is up to date" eval 'said "^skip .*up to date" && test "$stamp" = "$(stat -c %Y%i "$m")"'
+run --set 120 -o out photo.jpg
+check "--set with another slot builds again" eval 'said "^ok" && test -f out/photo-240w.webp'
+rm out/photo-240w.webp; run --set 120 -o out photo.jpg
+check "--set restores a missing file of the set" test -f out/photo-240w.webp
+run --set 1000 -o big photo.jpg
+check "--set never upscales and names the small source" \
+  eval 'said "^small " && test "$(dims big/photo-320w.webp)" = 320x240 && test "$(find big -name "*.webp" | wc -l)" -eq 1'
+run --set 100x150 -o crop photo.jpg
+check "--set WxH: a cropped photo is sized by the box height" \
+  eval 'grep -qF "\"sizes\": \"(max-width: 100px) max(100vw, 200px), 200px\"" crop/photo.manifest.json && grep -qF "\"drawn_width\": 200" crop/photo.manifest.json && test -f crop/photo-200w.webp && test -f crop/photo-320w.webp'
+run --set 60 --kind logo --url-prefix /img/ -o logo tiny.png alpha.png
+check "--kind logo: three densities, lossless kept when it is smaller, prefix in srcset" \
+  eval 'test -f logo/alpha-180w.webp && grep -q "\"lossless\": true" logo/tiny.manifest.json && grep -qF "/img/alpha-60w.webp 60w" logo/alpha.manifest.json'
+run --set 100 -o turned rotated.jpg
+check "--set turns a rotated photo upright" eval 'test "$rc" -eq 0 && test "$(dims turned/rotated-16w.webp)" = 16x32'
+run --set 100 -o turned odd-rotated.jpg
+check "--set skips a photo it cannot turn exactly" eval 'said "^skip" && test ! -e turned/odd-rotated.manifest.json'
+run --set 300 --max-bytes 100 -o tight photo.jpg
+check "--set fails above --max-bytes and leaves nothing behind" eval 'test "$rc" -eq 1 && warned "above the limit" && test -z "$(find tight -type f)"'
+size80=$(size big/photo-320w.webp)
+run --set 1000 --max-bytes $((size80 - 1)) -o lower photo.jpg
+check "--set lowers the quality to fit --max-bytes" eval 'test "$rc" -eq 0 && (($(size lower/photo-320w.webp) < size80))'
+cp photo.jpg 'my photo, 1.jpg'; run --set 100 -o out 'my photo, 1.jpg'
+check "--set percent-encodes names in srcset" grep -qF 'my%20photo%2C%201-100w.webp 100w' 'out/my photo, 1.manifest.json'
+mkdir hand && echo mine >hand/photo-100w.webp; run --set 100 -o hand photo.jpg
+check "--set never overwrites a file it did not make" eval 'test "$rc" -eq 1 && test "$(cat hand/photo-100w.webp)" = mine'
+mkdir other && cp alpha.png other/photo.png; run --set 100 -o out other/photo.png
+check "--set refuses a second source with the same name" eval 'test "$rc" -eq 1 && warned "already belongs to"'
+run -o out photo.jpg
+check "a plain .webp and a set of the same source live side by side" eval 'test "$rc" -eq 0 && test -f out/photo.webp && test -f $m'
+run --set 100 -n -o none photo.jpg
+check "--set --dry-run writes nothing" eval 'said "^would .*widths 100 200" && test ! -e none'
+printf 'max_width = 50\n' >.webpopt.conf; "$webpopt" --set 100 -o conf photo.jpg >/dev/null 2>&1
+check "--set ignores max_width of the config file" eval 'test -f conf/photo-200w.webp'
+for bad in '--set 0' '--set 10x' '--set 10 --kind x' '--set 10 --widths 1,,2' '--set 10 -w 5' '--set 10 --max-bytes x' '--bleed' '--kind logo'; do
+  # shellcheck disable=SC2086
+  run $bad photo.jpg
+  check "usage error: $bad" test "$rc" -eq 2
+done
+run --set 10 --url-prefix 'a, b' photo.jpg
+check "usage error: a prefix that would break srcset" test "$rc" -eq 2
+
 # --- packaging sanity -------------------------------------------------------
 check "bin/webpopt and the skill script are the same file" \
   test "$root/bin/webpopt" -ef "$root/skills/webp-optimizer/scripts/webpopt"
